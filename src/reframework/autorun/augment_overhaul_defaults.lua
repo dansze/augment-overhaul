@@ -11,6 +11,14 @@
 --   value2 - a secondary parameter (only some augments use it; omit it if
 --            the augment has no second parameter)
 --
+-- The `descriptions` table further down holds natural-language templates used
+-- to rewrite the in-game augment descriptions (Status / pawn menus). Tokens:
+--   {v1} {v2}  -> the value currently in effect, formatted with its unit
+--                 where known. Factors below 1 render as the reduction
+--                 magnitude (0.85 -> "15%" — the template supplies wording).
+-- Edit freely; omit an entry to keep the game's original text for that
+-- augment.
+--
 -- To change an augment, edit its numbers below. The "vanilla" number in each
 -- comment is the unmodded game value. Until you pick your own values, the
 -- defaults below equal vanilla, so enabling the mod changes nothing yet.
@@ -353,6 +361,129 @@ local vanilla = {
 }
 
 -- ---------------------------------------------------------------------------
+-- Value formats: how each parameter is rendered in the in-game UI's
+-- description line (the live number is appended with its unit/meaning).
+--   fmt kinds:
+--     flat    additive bonus, optional unit  -> "+45", "+10 kg"
+--     pct     value already a percent        -> "+30%"
+--     chance  plain probability              -> "15%"
+--     frac    fraction of a percent          -> 0.1 -> "+10%"
+--     factor  multiplier around 1: <1 -> "N% reduction", >1 -> "+N%"
+--     mult    absolute multiplier/weight     -> "×2"
+--     sec / m seconds / meters               -> "2 s", "10 m"
+--     range_pct value..value2 as a % range   -> "4% to 4%" (consumes value2)
+--     raw     plain number (meaning unverified)
+-- ---------------------------------------------------------------------------
+local formats = {
+    [4]  = { v1 = { label = "targeting", fmt = "mult" } },
+    [5]  = { v1 = { label = "phys def", fmt = "flat" }, v2 = { fmt = "pct" } },
+    [6]  = { v1 = { label = "carry", fmt = "flat", unit = "kg" } },
+    [7]  = { v1 = { label = "lift", fmt = "sec" }, v2 = { label = "pin", fmt = "sec" } },
+    [8]  = { v1 = { label = "downed recovery", fmt = "raw" }, v2 = { label = "crawling", fmt = "raw" } },
+    [9]  = { v1 = { label = "out-of-stance dmg", fmt = "frac" } },
+    [10] = { v1 = { label = "max stamina", fmt = "flat" } },
+    [11] = { v1 = { label = "oil use", fmt = "factor" }, v2 = { label = "light", fmt = "mult" } },
+    [12] = { v1 = { label = "vital dmg", fmt = "frac" } },
+    [13] = { v1 = { label = "climbing", fmt = "factor" }, v2 = { label = "on foes", fmt = "factor" } },
+    [14] = { v1 = { label = "mag def", fmt = "flat" }, v2 = { fmt = "pct" } },
+    [15] = { v1 = { label = "healing", fmt = "pct" } },
+    [16] = { v1 = { label = "debuff duration", fmt = "factor" } },
+    [17] = { v1 = { label = "buff duration", fmt = "factor" } },
+    [18] = { v1 = { label = "stamina regen", fmt = "frac" } },
+    [19] = { v1 = { label = "targeting", fmt = "mult" } },
+    [20] = { v1 = { label = "kill heal", fmt = "range_pct" } },
+    [21] = { v1 = { label = "struggle cost", fmt = "factor" } },
+    [22] = { v1 = { label = "cling/pin cost", fmt = "factor" } },
+    [23] = { v1 = { label = "strength", fmt = "flat" }, v2 = { fmt = "pct" } },
+    [24] = { v1 = { label = "max health", fmt = "flat" } },
+    [25] = { v1 = { label = "shove/pull", fmt = "mult" } },
+    [26] = { v1 = { label = "guard break", fmt = "raw" } },
+    [27] = { v1 = { label = "knockdown power", fmt = "pct" } },
+    [28] = { v1 = { label = "loss gauge gain", fmt = "factor" } },
+    [29] = { v1 = { label = "debuff chance", fmt = "pct" } },
+    [30] = { v1 = { label = "item wear", fmt = "raw" }, v2 = { fmt = "raw" } },
+    [31] = { v1 = { label = "knockdown resist", fmt = "raw" } },
+    [32] = { v1 = { label = "elem weakness dmg", fmt = "raw" } },
+    [33] = { v1 = { label = "magick", fmt = "flat" }, v2 = { fmt = "pct" } },
+    [34] = { v1 = { label = "carry speed", fmt = "factor" } },
+    [35] = { v1 = { label = "gold", fmt = "factor" } },
+    [36] = { v1 = { label = "day str / night mag", fmt = "flat" }, v2 = { fmt = "pct" } },
+    [37] = { v1 = { label = "rift crystals", fmt = "factor" } },
+    [38] = { v1 = { label = "dash cost", fmt = "factor" } },
+    [39] = { v1 = { label = "pawn def", fmt = "flat" }, v2 = { fmt = "pct" } },
+    [40] = { v1 = { label = "kill stamina", fmt = "pct" } },
+    [41] = { v1 = { label = "item drop chance", fmt = "factor" } },
+    [42] = { v1 = { label = "pawn str/mag", fmt = "flat" }, v2 = { fmt = "pct" } },
+    [43] = { v1 = { label = "revive time", fmt = "mult" } },
+    [44] = { v1 = { label = "range", fmt = "raw" } },
+    [45] = { v1 = { label = "bonus item chance", fmt = "chance" } },
+    [46] = { v1 = { label = "ambush detection", fmt = "factor" } },
+    [47] = { v1 = { label = "detection", fmt = "factor" } },
+    [48] = { v1 = { label = "affinity gain", fmt = "factor" } },
+    [49] = { v1 = { label = "skill stamina cost", fmt = "factor" } },
+    [50] = { v1 = { label = "weight penalty", fmt = "raw" } },
+    [53] = { v1 = { label = "hound move cost", fmt = "factor" } },
+    [54] = { v1 = { label = "range", fmt = "m" }, v2 = { label = "effect", fmt = "raw" } },
+    [55] = { v1 = { label = "adv skill stamina cost", fmt = "factor" } },
+}
+
+-- ---------------------------------------------------------------------------
+-- Natural-language description templates (see header for token syntax).
+-- ---------------------------------------------------------------------------
+local descriptions = {
+    [4]  = "Causes foes to be more likely to target you. Targeting weight is {v1}.",
+    [5]  = "Augments your physical defense, adding {v1} and increasing it by {v2}.",
+    [6]  = "Increases the weight of objects you can carry by {v1}.",
+    [7]  = "Allows you to lift up and pin down foes for longer. You can hold a foe aloft for {v1}, and keep them pinned for {v2}.",
+    [8]  = "Reduces the time it takes to recover from being downed or crawling. Recovery ratings: downed {v1}, crawling {v2}.",
+    [9]  = "Increases the damage you deal while out of stance by {v1}.",
+    [10] = "Increases your maximum stamina by {v1}.",
+    [11] = "Your lantern consumes less oil and illuminates a larger area. Oil consumption is reduced by {v1}, and the light's radius is amplified {v2}.",
+    [12] = "Increases the damage you deal to vital parts by {v1}.",
+    [13] = "Allows you to climb faster, even on top of foes. Climbing speed is increased by {v1}, and by {v2} when climbing onto a foe.",
+    [14] = "Augments your magical defense, adding {v1} and increasing it by {v2}.",
+    [15] = "Increases the amount of health restored by healing effects by {v1}.",
+    [16] = "Reduces the duration of negative status ailments by {v1}.",
+    [17] = "Increases the duration of beneficial status ailments by {v1}.",
+    [18] = "Increases your stamina regeneration rate by {v1}.",
+    [19] = "Causes foes to be less likely to target you. Targeting weight is {v1}.",
+    [20] = "Restores a portion of your health when you defeat a foe, between {v1} and {v2} of your maximum health.",
+    [21] = "Reduces the stamina consumed while struggling in a foe's grip by {v1}.",
+    [22] = "Reduces the stamina you lose while clinging to a foe or being pinned down by one by {v1}.",
+    [23] = "Augments your strength, adding {v1} and increasing it by {v2}.",
+    [24] = "Increases your maximum health by {v1}.",
+    [25] = "Allows you to shove and pull foes more effectively. Effectiveness is {v1}.",
+    [26] = "Enhances your ability to break a foe's guard. Guard-break rating: {v1}.",
+    [27] = "Increases the power of your knockdowns by {v1}.",
+    [28] = "Reduces how quickly your loss gauge fills when you are hit by a foe's attack by {v1}.",
+    [29] = "Increases the chance to inflict status ailments on foes by {v1}.",
+    [30] = "Slows how quickly your items degrade with use. Degradation ratings: {v1}, {v2}.",
+    [31] = "Reduces the chance of being knocked down by a foe's attack. Knockdown-resist rating: {v1}.",
+    [32] = "Increases the damage you deal to foes with elemental weaknesses. Weakness multiplier: {v1}.",
+    [33] = "Augments your Magick, adding {v1} and increasing it by {v2}.",
+    [34] = "Allows you to move faster while carrying a heavy load. Movement speed is increased by {v1}.",
+    [35] = "Increases the amount of gold you obtain from defeated foes by {v1}.",
+    [36] = "Augments your strength by day and your Magick by night, adding {v1} and increasing it by {v2}.",
+    [37] = "Increases the number of rift crystals you obtain from defeated foes by {v1}.",
+    [38] = "Reduces the stamina consumed when dashing by {v1}.",
+    [39] = "Augments your pawn's physical and magical defense, adding {v1} and increasing it by {v2}.",
+    [40] = "Restores a portion of your stamina when you defeat a foe: {v1} of your maximum stamina.",
+    [41] = "Increases the chance that defeated foes drop items by {v1}.",
+    [42] = "Augments your pawn's strength and Magick, adding {v1} and increasing it by {v2}.",
+    [43] = "Revives downed party members faster. Revive time is {v1} of normal.",
+    [44] = "Allows you to detect the presence of nearby foes. Detection rating: {v1}.",
+    [45] = "Increases the chance to obtain bonus items from defeated foes by {v1}.",
+    [46] = "Reduces the chance that your ambush is detected by foes by {v1}.",
+    [47] = "Reduces the chance that you are detected by nearby foes by {v1}.",
+    [48] = "Increases the rate at which you build affinity with your pawns by {v1}.",
+    [49] = "Reduces the stamina consumed by your skills by {v1}.",
+    [50] = "Reduces the penalty to your movement speed from carrying heavy items. Penalty rating: {v1}.",
+    [53] = "Allows your hound companion to move more freely while you ride it. Its movement cost is reduced by {v1}.",
+    [54] = "Increases the range of your healing and buffing effects to within {v1}. Effect rating: {v2}.",
+    [55] = "Reduces the stamina consumed by your advanced skills by {v1}.",
+}
+
+-- ---------------------------------------------------------------------------
 -- Display metadata: augment names and one-line descriptions, used by the
 -- in-game UI. (The detailed parameter notes above are the editing guide.)
 -- ---------------------------------------------------------------------------
@@ -411,4 +542,4 @@ local meta = {
     [55] = { name = "Proficiency",   desc = "Reduces Stamina consumed by advanced weapon skills" },
 }
 
-return { defaults = defaults, vanilla = vanilla, meta = meta }
+return { defaults = defaults, vanilla = vanilla, formats = formats, descriptions = descriptions, meta = meta }

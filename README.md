@@ -43,16 +43,34 @@ root mirrors the game folder (`modinfo.ini` + `reframework/...`).
    - **Enable augment overrides** — master switch. Off = vanilla values are
      written back.
    - **Player** / **Pawns (party)** — which characters get patched.
-4. Each vocation is a collapsible group; each augment shows its description,
-   its current `Value`/`Value2` (with the vanilla value in parentheses), a
-   text input per parameter, and a small **vanilla** button that stages the
-   vanilla value for that parameter.
+4. Each vocation is a collapsible group; each augment shows its description
+   with the current values annotated in plain units (e.g. *Mettle — Augments
+   your physical defense (phys def +45, +30%)*; multipliers below 1 render as
+   reductions, e.g. `0.85` → `15% reduction`; seconds and meters where
+   applicable), its current `Value`/`Value2` (with the vanilla value in
+   parentheses), a text input per parameter, and a small **vanilla** button
+   that stages the vanilla value for that parameter.
 5. Type new numbers and press **Save changes**. Saved values take precedence
    over the defaults file.
 
-The REFramework log (`reframework.log` in your game folder) records every
-value written, e.g. `Player: augment 5 Value 45 -> 60`, plus a one-time
-`Captured live vanilla values for N augments (Player).` line on first run.
+### In-game descriptions
+
+Beyond the editor, the mod rewrites the game's own augment descriptions
+(Status menu, pawn menus, anywhere an augment is listed) into natural
+language that states the exact values in effect, e.g. *"Augments your
+Magick, adding 30 and increasing it by 30%."* Multipliers below 1 are phrased
+as reductions (a `0.85` cost factor becomes "reduced by 15%"), and seconds,
+meters, kg and percentages carry their units. The wording lives in the
+descriptions table in the defaults file (see below); the numbers always
+reflect what is actually applied, so they update when you change values.
+Disabling the mod restores the original game text.
+
+The rewrite covers the job/vocation windows (Augments + Vocation tabs) and
+the Status menu's skill detail screen. It re-applies every time one of those
+windows is opened, so changing a value in the editor takes effect the next
+time you look at the augment. If the editor shows "waiting for game UI
+types..." or descriptions stay vanilla, check `reframework.log` for lines
+starting with `[AugmentOverhaul]` and send them to the mod author.
 
 ## Editing the defaults file
 
@@ -75,6 +93,14 @@ what `value` and `value2` do and what the vanilla number is, e.g.:
 
 - Change the numbers to set your new defaults for everyone (player + pawns).
 - Omit `value2` if an augment has no second parameter.
+- The `descriptions` table holds the natural-language templates used for the
+  in-game description rewrite: `{v1}` / `{v2}` are replaced by the current
+  value with its unit (a factor below 1 becomes its reduction magnitude, e.g.
+  `0.85` -> "15%" — write the surrounding wording yourself). Omit an entry to
+  keep the game's original text for that augment.
+- The `formats` table controls how values are rendered in those templates and
+  in the editor's value annotations (unit, percent, reduction, seconds, ...).
+  Edit it only if you want different rendering.
 - Entries marked `(unverified)` in the comments have parameter meanings that
   could not be confirmed exactly — test before relying on them.
 - Augments 51 (Advertence) and 52 (Fortuity) have no numeric parameters and

@@ -57,6 +57,8 @@ local function asStringKeys(t)
 end
 local DEFAULTS = okDefaults and asStringKeys(defaultsMod.defaults) or {}
 local VANILLA_SEED = okDefaults and asStringKeys(defaultsMod.vanilla) or {}
+local FORMATS = okDefaults and asStringKeys(defaultsMod.formats) or {}
+local NL_TEMPLATES = okDefaults and asStringKeys(defaultsMod.descriptions) or {}
 local META = okDefaults and asStringKeys(defaultsMod.meta) or {}
 
 -- Vocation groups, in display order. IDs without a param entry (51/52) are
@@ -262,7 +264,12 @@ local function syncHuman(human, label)
     return true, wrote
 end
 
+-- Rendered in-game description texts; cleared on every apply pass so a value
+-- change shows up the next time an augment menu is opened.
+local skillDescCache = {}
+
 local function syncAll(reason)
+    for k in pairs(skillDescCache) do skillDescCache[k] = nil end
     local total = 0
     if config.targets.player then
         local h = getPlayerHuman()
@@ -377,6 +384,68 @@ local function fmt(v)
     return type(v) == "number" and string.format("%g", v) or "?"
 end
 
+-- Formats one parameter value per its spec (see formats table in the defaults file).
+local function fmtParam(spec, v)
+    if type(v) ~= "number" then return nil end
+    local f = spec.fmt
+    if f == "flat" then
+        local unit = spec.unit and (" " .. spec.unit) or ""
+        return string.format("%s%.3g%s", v >= 0 and "+" or "", v, unit)
+    elseif f == "pct" then
+        return string.format("%s%.3g%%", v >= 0 and "+" or "", v)
+    elseif f == "chance" then
+        return string.format("%.3g%%", v)
+    elseif f == "frac" then
+        local p = v * 100
+        return string.format("%s%.3g%%", p >= 0 and "+" or "", p)
+    elseif f == "factor" then
+        if math.abs(v - 1) < 0.0005 then return "no change" end
+        if v < 1 then return string.format("%.3g%% reduction", (1 - v) * 100) end
+        return string.format("+%.3g%%", (v - 1) * 100)
+    elseif f == "mult" then
+        return string.format("×%.3g", v)
+    elseif f == "sec" then
+        return string.format("%.3g s", v)
+    elseif f == "m" then
+        return string.format("%.3g m", v)
+    end
+    return string.format("%.3g", v) -- raw / unknown kind
+end
+
+-- Builds e.g. "(phys def +45, +30%)" from the augment's current effective values.
+local function valueAnnotation(id)
+    local key = tostring(id)
+    local e1, e2 = effective(id)
+    if e1 == nil and e2 == nil then return "" end
+    local spec = FORMATS[key]
+    if spec == nil then
+        local parts = {}
+        if e1 ~= nil then parts[#parts + 1] = "Value " .. fmtParam({ fmt = "raw" }, e1) end
+        if e2 ~= nil then parts[#parts + 1] = "Value2 " .. fmtParam({ fmt = "raw" }, e2) end
+        return "(" .. table.concat(parts, ", ") .. ")"
+    end
+    local parts = {}
+    local function add(sp, v)
+        local s = fmtParam(sp, v)
+        if s then parts[#parts + 1] = (sp.label and (sp.label .. " " .. s)) or s end
+    end
+    if spec.v1 ~= nil then
+        if spec.v1.fmt == "range_pct" then
+            local lo, hi = fmtParam({ fmt = "chance" }, e1), fmtParam({ fmt = "chance" }, e2)
+            if lo and hi then
+                parts[#parts + 1] = (spec.v1.label and (spec.v1.label .. " ") or "") .. lo .. " to " .. hi
+            end
+        else
+            add(spec.v1, e1)
+        end
+    end
+    if spec.v2 ~= nil and (spec.v1 == nil or spec.v1.fmt ~= "range_pct") then
+        add(spec.v2, e2)
+    end
+    if #parts == 0 then return "" end
+    return "(" .. table.concat(parts, ", ") .. ")"
+end
+
 local function vanillaFor(id)
     local key = tostring(id)
     return config.vanilla[key] or VANILLA_SEED[key]
@@ -386,13 +455,230 @@ local function augmentHasParams(id)
     return DEFAULTS[tostring(id)] ~= nil or vanillaFor(id) ~= nil
 end
 
+-- In-game description rewrite ----------------------------------------------
+-- The game fills augment description widgets when the job/vocation/status windows
+-- are set up. Post-hook those setup methods and replace the widget's message with
+-- our natural-language template (defaults file) filled with the values currently
+-- in effect. Technique mirrors BetterBetterItemDescription.
+local function fmtBare(spec, v)
+    if type(v) ~= "number" then return nil end
+    local f = spec.fmt
+    if f == "flat" then
+        return string.format("%.3g%s", v, spec.unit and (" " .. spec.unit) or "")
+    elseif f == "pct" or f == "chance" then
+        return string.format("%.3g%%", v)
+    elseif f == "frac" then
+        return string.format("%.3g%%", math.abs(v * 100))
+    elseif f == "factor" then
+        return string.format("%.3g%%", math.abs((v - 1) * 100))
+    elseif f == "mult" then
+        return string.format("×%.3g", v)
+    elseif f == "sec" then
+        return string.format("%.3g seconds", v)
+    elseif f == "m" then
+        return string.format("%.3g meters", v)
+    end
+    return string.format("%.3g", v) -- raw / unknown kind
+end
+
+-- Builds the natural-language description for an augment from its template
+-- and the values currently in effect. Nil when no template exists.
+local function nlDescription(id)
+    local key = tostring(id)
+    local tpl = NL_TEMPLATES[key]
+    if tpl == nil then return nil end
+    local spec = FORMATS[key] or {}
+    local e1, e2 = effective(id)
+    local function bare(slot, v)
+        local sp = spec[slot] or { fmt = "raw" }
+        local s = fmtBare(sp, v)
+        return s or "?"
+    end
+    -- Literal substitution (gsub would mangle "%" in the replacement).
+    local function sub(token, value)
+        local i, j = tpl:find(token, 1, true)
+        while i do
+            tpl = tpl:sub(1, i - 1) .. value .. tpl:sub(j + 1)
+            i, j = tpl:find(token, i + #value, true)
+        end
+    end
+    sub("{v1}", bare("v1", e1))
+    sub("{v2}", bare("v2", e2))
+    return tpl
+end
+
+-- Rewrites the description widget for an ability id, when we manage it.
+local function applyAugmentDesc(textWidget, abilityId)
+    if textWidget == nil or abilityId == nil then return end
+    local key = tostring(abilityId)
+    if NL_TEMPLATES[key] == nil then return end
+    local cached = skillDescCache[abilityId]
+    if cached == nil then
+        local nl = nlDescription(abilityId)
+        if nl == nil then return end
+        cached = nl
+        skillDescCache[abilityId] = nl
+    end
+    textWidget:set_Message(sdk.create_managed_string(cached))
+end
+
+local descState = { nameMap = false, jobWindow = false, statusUi = false }
+local name2id = {} -- in-game ability name text -> augment id
+
+-- Builds the in-game ability-name -> augment id map (tunable augments only),
+-- enumerating every job's ability sets exactly like BetterBetterItemDescription.
+local function buildName2Id()
+    local mm = sdk.get_managed_singleton("app.MessageManager")
+    local gm = sdk.get_managed_singleton("app.GuiManager")
+    if mm == nil or gm == nil then return false end
+    local jobTdef = sdk.find_type_definition("app.Character.JobEnum")
+    if jobTdef == nil then return false end
+    local count = 0
+    for _, field in pairs(jobTdef:get_fields()) do
+        local job = field:get_data()
+        if job ~= nil and job > 0 then
+            pcall(function()
+                local sets = gm:getAbilitySets(job)
+                local iter = sets:call("System.Collections.IEnumerable.GetEnumerator()")
+                iter:MoveNext()
+                while iter._current.value ~= nil do
+                    local ability = iter._current.value
+                    local okN, name = pcall(function()
+                        return mm:getMessage(ability:get_AbilityName())
+                    end)
+                    if okN and type(name) == "string" and name ~= "" then
+                        local id = tonumber(ability:get_AbilityID())
+                        if id ~= nil and NL_TEMPLATES[tostring(id)] ~= nil then
+                            name2id[name] = id
+                            count = count + 1
+                        end
+                    end
+                    iter:MoveNext()
+                end
+            end)
+        end
+    end
+    Log(("[AugmentOverhaul] in-game description name map built (%d augments)"):format(count))
+    return true
+end
+
+local function installDescHooks()
+    if not descState.nameMap and buildName2Id() then
+        descState.nameMap = true
+    end
+
+    local jobTdef = sdk.find_type_definition("app.ui040101_00")
+    if jobTdef ~= nil and not descState.jobWindow then
+        local kindAbility = sdk.find_type_definition("app.ui040101_00.MainContentsInfo.Kind")
+            :get_field("Ability"):get_data()
+        local flowEqMenu = sdk.find_type_definition("app.ui040101_00.FlowId")
+            :get_field("EqAbilityMenu"):get_data()
+
+        -- Augments tab of the job window.
+        local m1 = jobTdef:get_method("setupAbilityInfoWindow()")
+        if m1 then
+            local pending
+            sdk.hook(m1, function(args)
+                pending = sdk.to_managed_object(args[2])
+            end, function()
+                local w = pending
+                pending = nil
+                pcall(function()
+                    if w == nil or not config.enabled then return end
+                    local abilityId
+                    local cursor = w._Main_ContentsListCtrl:get_SelectedInfo()
+                    local rcursor = w._Ability_EqListCtrl and w._Ability_EqListCtrl:get_SelectedInfo() or nil
+                    if w._FlowNow == flowEqMenu then
+                        abilityId = rcursor and rcursor.AbilityID
+                    elseif cursor ~= nil and cursor.ContenstsType == kindAbility and cursor.Ability then
+                        abilityId = cursor.Ability.AbilityID
+                    end
+                    applyAugmentDesc(w._TxtAbilityInfo, abilityId)
+                end)
+            end)
+        end
+
+        -- Vocation tab of the job window.
+        local m2 = jobTdef:get_method("setupJobAbilityInfoWindow()")
+        if m2 then
+            local pending
+            sdk.hook(m2, function(args)
+                pending = sdk.to_managed_object(args[2])
+            end, function()
+                local w = pending
+                pending = nil
+                pcall(function()
+                    if w == nil or not config.enabled then return end
+                    local cursor = w._Job_AbilityListCtrl:get_SelectedInfo()
+                    local abilityId
+                    if cursor ~= nil and cursor.ContenstsType == kindAbility and cursor.Ability then
+                        abilityId = cursor.Ability.AbilityID
+                    end
+                    applyAugmentDesc(w._TxtJobAbilityInfo, abilityId)
+                end)
+            end)
+        end
+        descState.jobWindow = true
+    end
+
+    -- Status UI skill detail (DispType 3 = augment).
+    local statusTdef = sdk.find_type_definition("app.ui060601_01")
+    if statusTdef ~= nil and not descState.statusUi then
+        local m3 = statusTdef:get_method("setupSkillDetail(app.ui060601_01.SkillInfo)")
+        if m3 then
+            local pendingW, pendingS
+            sdk.hook(m3, function(args)
+                pendingW = sdk.to_managed_object(args[2])
+                pendingS = sdk.to_managed_object(args[3])
+            end, function()
+                local w, si = pendingW, pendingS
+                pendingW, pendingS = nil, nil
+                pcall(function()
+                    if w == nil or si == nil or not config.enabled or not descState.nameMap then return end
+                    if si.DispType == 3 then
+                        local mm = sdk.get_managed_singleton("app.MessageManager")
+                        if mm ~= nil then
+                            local nameText = mm:getMessage(si.NameId)
+                            if type(nameText) == "string" then
+                                applyAugmentDesc(w.Movie.TxtDetail, name2id[nameText])
+                            end
+                        end
+                    end
+                end)
+            end)
+        end
+        descState.statusUi = true
+    end
+
+    return descState.nameMap and descState.jobWindow and descState.statusUi
+end
+
+local function descReady()
+    return descState.nameMap and descState.jobWindow and descState.statusUi
+end
+
+if not installDescHooks() then
+    -- Type DB / singletons may not be ready at autorun time; retry once per second.
+    Log("[AugmentOverhaul] description UI types not ready yet; retrying", "warn")
+    local lastDescTry = 0
+    re.on_frame(function()
+        if not descReady() and os.time() >= lastDescTry + 1 then
+            lastDescTry = os.time()
+            installDescHooks()
+        end
+    end)
+end
+
 local function drawAugmentNode(id)
     local key = tostring(id)
     local info = META[key] or {}
     local label = ("%d %s"):format(id, info.name or "?") .. "##ao_" .. key
     if not ui.tree_node(label) then return end
 
-    if info.desc then ui.text(info.desc) end
+    if info.desc then
+        local ann = valueAnnotation(id)
+        ui.text(ann ~= "" and (info.desc .. " " .. ann) or info.desc)
+    end
     if not augmentHasParams(id) then -- 51/52: no numeric params to tune
         ui.tree_pop()
         return
@@ -480,6 +766,9 @@ local function drawUi()
 
     if not hasInitialized then
         ui.text_colored("Waiting for game data... (load into the world first)", 0xFF00D7FF)
+    else
+        ui.text("In-game description rewrite: "
+            .. (descReady() and "active" or "waiting for game UI types..."))
     end
 
     ui.separator()
